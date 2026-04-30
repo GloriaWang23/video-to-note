@@ -1,0 +1,39 @@
+[project]
+name = "bili-digest"
+version = "0.1.0"
+description = "Bilibili followed-UPs → NotebookLM → IM digest agent"
+requires-python = ">=3.11"
+dependencies = [
+    "click>=8.1.0",
+    "httpx>=0.27.0",
+    "playwright>=1.45.0",
+    "rich>=13.0.0",
+    "tomli; python_version<'3.11'",
+    "platformdirs>=4.0.0",
+    "notebooklm-py[browser]>=0.3.4",
+]
+
+[project.scripts]
+bili-digest = "bili_digest.cli:main"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/bili_digest"]
+
+[dependency-groups]
+dev = [
+    "pytest>=8.0.0",
+    "pytest-asyncio>=0.23.0",
+    "ruff>=0.6.0",
+]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"

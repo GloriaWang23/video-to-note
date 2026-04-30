@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  macOS launchd template for bili-digest weekly run.
+  Install:
+    1. cp this file to ~/Library/LaunchAgents/com.user.bili-digest.plist
+    2. Edit USER below to your username
+    3. launchctl bootstrap gui/$UID ~/Library/LaunchAgents/com.user.bili-digest.plist
+    4. (optional) launchctl kickstart gui/$UID/com.user.bili-digest   # run now to test
+
+  Trigger: every Monday 09:00 local time.
+-->
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>com.user.bili-digest</string>
+
+    <key>ProgramArguments</key>
+    <array>
+        <string>/Users/USER/Documents/workspace/video-to-note/skills/bilibili-digest/scripts/run_once.sh</string>
+    </array>
+
+    <key>StartCalendarInterval</key>
+    <dict>
+        <key>Weekday</key><integer>1</integer>
+        <key>Hour</key><integer>9</integer>
+        <key>Minute</key><integer>0</integer>
+    </dict>
+
+    <key>RunAtLoad</key>
+    <false/>
+
+    <key>StandardOutPath</key>
+    <string>/Users/USER/.bili-digest/logs/launchd.out.log</string>
+    <key>StandardErrorPath</key>
+    <string>/Users/USER/.bili-digest/logs/launchd.err.log</string>
+
+    <key>EnvironmentVariables</key>
+    <dict>
+        <key>PATH</key>
+        <string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin</string>
+    </dict>
+</dict>
+</plist>

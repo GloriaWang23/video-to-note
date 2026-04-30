@@ -1,0 +1,18 @@
+.venv/
+__pycache__/
+*.egg-info/
+*.pyc
+.pytest_cache/
+.ruff_cache/
+
+.env
+.env.local
+data/
+!data/.gitkeep
+*.log
+
+# Claude Code workspace settings (user-local)
+.claude/
+
+# Local dev artifacts
+.DS_Store
