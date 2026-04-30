@@ -161,6 +161,7 @@ window_hours = 24
 max_videos = 20
 skip_duration_above = 3600    # 1h，白名单已过滤 UP，时长闸只是兜底防直播录像
 skip_duration_below = 60
+cleanup_after_success = true  # 成功后删本地字幕/音频/视频源文件，只留 meta + report.md（NLM 已存）
 
 [whitelist]
 # 必填，daily run 只处理这些 UP 主的视频。空时拒绝运行。
@@ -183,13 +184,15 @@ report_prompt = "受众：技术读者；中文；800 字内；段落式 + bulle
 ~/.bili-digest/
   storage_state.json    # B 站 Playwright 登录态
   cookies.txt           # 派生给 yt-dlp 的 Netscape cookies
+  config.toml           # 用户配置（含白名单 up_uids）
   logs/<date>.log       # cron 日志
 
 <repo>/data/
   state.json            # 处理过的 bvid + 失败 + 跳过
-  digest-<date>.md      # 装订好的周报
   runs/<date>/<bvid>/
-    meta.json
-    subtitle.zh.srt | audio.m4a | video.mkv
-    report.md           # NotebookLM 生成的简报
+    meta.json           # 视频元信息（保留）
+    report.md           # NotebookLM 生成的简报（保留）
+    subtitle.* / audio.* / video.*  # 源文件，成功后默认自动删除
 ```
+
+**为什么自动删源文件？** NotebookLM 拿到 source 后会自己存一份；本地的字幕/音频/视频是上传管道的中间产物，跑成功后就是冗余。Daily cron 30 天 × 30 MB 音频 = 几十 GB，留着没意义。失败时不删，方便排查。设 `cleanup_after_success = false` 可保留。

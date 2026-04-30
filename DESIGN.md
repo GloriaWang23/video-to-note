@@ -14,6 +14,7 @@
 - `bili-digest fetch_followed_videos` 内部参数 `window_days` → `window_seconds`，统一秒为基础单位
 - 修了 rich console 把 `[whitelist]` 当 markup tag 解析的小 bug
 - `_push_single_video` 重构成不 sys.exit（给 daily run 单条失败继续下一条留空间）
+- **成功后自动清理源文件**：`_run_core_pipeline` 末尾删 `subtitle.* / audio.* / video.*`（NotebookLM 已存副本，本地冗余），保留 `meta.json` + `report.md`。`[run] cleanup_after_success = true`（默认）控制；失败时不清，便于排查。
 
 **Changes from v0.2:**
 - 新增**交互式按需处理**：除了 cron 周期跑，还能在 OpenClaw 会话里用 URL / bvid / "UP+标题" 自然语言指定视频处理并推送

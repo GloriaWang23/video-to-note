@@ -975,6 +975,10 @@ def _run_core_pipeline(cfg, video: bilibili.BiliVideo) -> PipelineOutput:
     """Download → NotebookLM. Pure: no state mutation, raises on failure.
 
     Caller is responsible for marking state.processed / state.failed and saving.
+
+    On full success (report.md downloaded), local source files (subtitle/audio/
+    video) are deleted by default — NotebookLM has its own copy and locally
+    they're redundant. Controlled by `[run] cleanup_after_success` in config.
     """
     today = date.today().isoformat()
     out_dir = cfg.paths.runs_dir / today / video.bvid
@@ -1005,12 +1009,44 @@ def _run_core_pipeline(cfg, video: bilibili.BiliVideo) -> PipelineOutput:
         report_format=cfg.notebooklm.report_format,
     )
 
+    # 4. 成功后清理本地源文件（NotebookLM 已存了一份）
+    if cfg.run.cleanup_after_success:
+        freed = _cleanup_source_files(out_dir)
+        if freed > 0:
+            console.print(f"[dim]·[/] 清理本地源文件，释放 {_format_bytes(freed)}")
+
     return PipelineOutput(
         notebook_id=result.notebook_id,
         artifact_id=result.artifact_id,
         report_path=report_path,
         source_kind=src.kind,
     )
+
+
+def _cleanup_source_files(out_dir: Path) -> int:
+    """Delete subtitle.* / audio.* / video.* in `out_dir`. Keeps meta.json + report.md.
+
+    Returns total bytes freed. Failures (file vanished, permissions) are silently
+    ignored — this is a best-effort cleanup, not load-bearing.
+    """
+    freed = 0
+    for pattern in ("subtitle.*", "audio.*", "video.*"):
+        for p in out_dir.glob(pattern):
+            try:
+                size = p.stat().st_size
+                p.unlink()
+                freed += size
+            except OSError:
+                pass
+    return freed
+
+
+def _format_bytes(n: int) -> str:
+    for unit in ("B", "KB", "MB", "GB"):
+        if n < 1024 or unit == "GB":
+            return f"{n:.1f} {unit}" if unit != "B" else f"{n} {unit}"
+        n /= 1024  # type: ignore[assignment]
+    return f"{n:.1f} GB"
 
 
 def _push_single_video(notifier, cfg, video: bilibili.BiliVideo, report_path: Path) -> None:

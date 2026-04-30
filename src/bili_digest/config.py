@@ -46,6 +46,9 @@ class RunConfig:
     # 默认 1h，因为白名单已经过滤了 UP 主，时长闸只是兜底防直播录像/超长教程。
     skip_duration_above: int = 3600
     skip_duration_below: int = 60
+    # 成功生成 report.md 后清掉本地的字幕/音频/视频源文件（NotebookLM 已有副本，本地冗余）。
+    # 失败时不清，方便排查。设为 false 可保留源文件（占盘大但便于校验 NLM 看到了什么）。
+    cleanup_after_success: bool = True
 
 
 @dataclass
