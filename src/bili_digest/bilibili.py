@@ -181,7 +181,7 @@ class BilibiliClient:
     async def fetch_followed_videos(
         self,
         *,
-        window_days: int = 7,
+        window_seconds: int = 86400,
         max_videos: int = 100,
         page_sleep: float = 1.0,
     ) -> list[BiliVideo]:
@@ -194,7 +194,7 @@ class BilibiliClient:
 
         Filters to type=DYNAMIC_TYPE_AV only (skips PGC/live/forwards).
         """
-        cutoff_ts = int(time.time()) - window_days * 86400
+        cutoff_ts = int(time.time()) - window_seconds
         results: list[BiliVideo] = []
         offset: str | None = None
         page = 1

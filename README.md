@@ -2,10 +2,10 @@
 
 把 Bilibili 关注 UP 主的视频自动转成简报、推到 IM。两种触发路径共用同一条管线：
 
-- **A. 周报**（cron 自动）：每周一 09:00 处理过去 7 天关注 UP 新视频。
-- **B. 按需**（OpenClaw 会话 / 命令行）：给一个 URL / bvid，5–15 分钟后简报推到 IM。
+- **A. 日报**（cron 自动）：每天 09:00 处理过去 24 小时**白名单 UP** 发布的新视频，每条独立推送。
+- **B. 按需**（OpenClaw 会话 / 命令行）：给一个 URL / bvid，5–15 分钟后简报推到 IM。**不受白名单约束**。
 
-详见 [DESIGN.md](DESIGN.md)。
+详见 [DESIGN.md](DESIGN.md) 与 [DEPLOY.md](DEPLOY.md)。
 
 ---
 
@@ -24,13 +24,16 @@ uv run notebooklm login
 
 # 4. 配置 IM 渠道
 cp .env.example .env
-# 编辑 .env，填入飞书自定义机器人 webhook URL
-# https://open.feishu.cn/document/uAjLw4CM/ukTMukTMukTM/bot-v2/use-custom-bots-in-a-group
+# 编辑 .env，填入飞书自定义机器人 webhook URL 或自定义应用 App ID/Secret
 
-# 5. 体检
-make doctor
+# 5. 配置白名单（必填，否则 run 会拒绝处理）
+uv run bili-digest whitelist suggest --window 30   # 看关注 UP 列表
+uv run bili-digest whitelist add 28321599          # 加你想处理的 uid
 
-# 6. 装 skill（软链到 ~/.agents/skills + ~/.claude/skills）
+# 6. 体检
+uv run bili-digest doctor
+
+# 7. 装 skill（软链到 ~/.agents/skills + ~/.claude/skills）
 make install-skill
 ```
 
@@ -41,26 +44,26 @@ make install-skill
 uv run bili-digest show https://www.bilibili.com/video/BV1xx411c7mD
 
 # 拉关注 UP 主过去 14 天的视频
-uv run bili-digest fetch --window 14d
+uv run bili-digest fetch --window 14
 
-# dry-run 周报：只 fetch + compile，不下载、不推送
-uv run bili-digest run --window 7d --dry-run
+# dry-run 日报：只 fetch + 过滤，不下载、不推送
+uv run bili-digest run --hours 24 --dry-run
 
 # 处理一个视频并推送到 IM（5–15 分钟）
 uv run bili-digest ingest BV1xx411c7mD --push
 ```
 
-## 注册 cron（每周一 09:00 自动跑）
+## 注册 cron（每天 09:00 自动跑）
 
 ### 方案 A：OpenClaw（推荐，如果你装了 OpenClaw）
 
 ```bash
 openclaw cron add \
   --kind cron \
-  --expr "0 9 * * 1" \
+  --expr "0 9 * * *" \
   --tz Asia/Shanghai \
   --isolated \
-  --name bili-weekly \
+  --name bili-daily \
   --shell "$PWD/skills/bilibili-digest/scripts/run_once.sh"
 ```
 
@@ -88,7 +91,7 @@ tail -f ~/.bili-digest/logs/$(date +%F).log
 ```bash
 crontab -e
 # 加一行：
-# 0 9 * * 1 /Users/YOU/Documents/workspace/video-to-note/skills/bilibili-digest/scripts/run_once.sh
+# 0 9 * * * /Users/YOU/Documents/workspace/video-to-note/skills/bilibili-digest/scripts/run_once.sh
 ```
 
 ## 在 OpenClaw 会话里用（按需触发）
@@ -108,11 +111,14 @@ skill 已通过 `make install-skill` 软链到 `~/.agents/skills`，OpenClaw 会
 |---|---|
 | `bili-digest auth login` | 扫码登录 B 站 |
 | `bili-digest auth check` | 检查登录态 |
+| `bili-digest doctor` | 一键体检 |
 | `bili-digest show <ref>` | 查看视频元信息（不下载） |
-| `bili-digest fetch --window 7d` | 拉关注新视频列表 |
-| `bili-digest ingest <ref> --push` | 处理单视频 + 推送 |
-| `bili-digest run --window 7d` | 全流程周报 |
-| `bili-digest compile --window 7d` | 仅装订（不重跑 NLM） |
+| `bili-digest fetch --window 7` | 拉关注新视频列表 |
+| `bili-digest find --up <name>` | 在已关注 UP 中模糊查找 |
+| `bili-digest ingest <ref> --push` | 处理单视频 + 推送（不受白名单约束） |
+| `bili-digest run --hours 24` | 日报全流程（白名单 + 时长过滤 + per-video 推送） |
+| `bili-digest whitelist suggest --window 30` | 列出关注 UP 视频统计，方便挑 uid |
+| `bili-digest whitelist {list,add <uid>,remove <uid>}` | 白名单管理 |
 | `bili-digest push <md>` | 仅推送已生成的 md |
 | `bili-digest state list --bucket processed/failed/skipped` | 查状态 |
 | `bili-digest state reset <bvid>` | 重置一条以重跑 |
@@ -151,12 +157,20 @@ uv run bili-digest push ./data/runs/2026-04-29/BV1xx.../report.md
 **改默认值：** 写到 `~/.bili-digest/config.toml` 或项目根 `bili_digest.toml`：
 ```toml
 [run]
-window_days = 7
+window_hours = 24
 max_videos = 20
-skip_duration_above = 7200
+skip_duration_above = 3600    # 1h，白名单已过滤 UP，时长闸只是兜底防直播录像
+skip_duration_below = 60
+
+[whitelist]
+# 必填，daily run 只处理这些 UP 主的视频。空时拒绝运行。
+up_uids = [
+    28321599,    # 慢学AI
+    380747130,   # 赋范课堂
+]
 
 [notify]
-channel = "feishu"  # 或 serverchan
+channel = "feishu_app"  # feishu / feishu_app / serverchan
 
 [notebooklm]
 profile = "bili-cron"

@@ -166,15 +166,26 @@ FEISHU_RECEIVE_ID=oc_xxxxxxxxxxxxxxxxxxxxxxxxxxxxx
 FEISHU_RECEIVE_ID_TYPE=chat_id
 EOF
 
-# 选渠道
+# 选渠道 + 配白名单（必填，否则 daily run 会拒绝处理）
 cat > ~/.bili-digest/config.toml <<EOF
 [notify]
 channel = "feishu_app"
+
+[whitelist]
+# 把你想自动处理的 UP 主 uid 加在这里。空 → bili-digest run 会拒绝执行 + IM 告警。
+# 用 \`bili-digest whitelist suggest --window 30\` 可以列出你关注 UP 的视频统计。
+up_uids = [
+    28321599,    # 慢学AI（举例）
+]
 EOF
 
 # 验证
 uv run bili-digest doctor
 # 应当全绿（auth 状态由拷过来的 storage_state 提供）
+
+# 看看白名单 + 试跑（不下载）
+uv run bili-digest whitelist list
+uv run bili-digest run --hours 24 --dry-run
 ```
 
 ### 2.5 服务器侧：端到端冒烟
@@ -214,28 +225,28 @@ make skill-status
 # ✓ ~/.claude/skills/bilibili-digest  -> ~/video-to-note/skills/bilibili-digest
 ```
 
-### 3.3 注册 cron（每周一 09:00）
+### 3.3 注册 cron（每天 09:00）
 
 **用 OpenClaw（推荐）：**
 
 ```bash
 openclaw cron add \
   --kind cron \
-  --expr "0 9 * * 1" \
+  --expr "0 9 * * *" \
   --tz Asia/Shanghai \
   --isolated \
-  --name bili-weekly \
+  --name bili-daily \
   --shell "$HOME/video-to-note/skills/bilibili-digest/scripts/run_once.sh"
 
 # 看一下注册结果
 openclaw cron status
-openclaw cron runs --name bili-weekly
+openclaw cron runs --name bili-daily
 ```
 
 **手动触发一次验证：**
 
 ```bash
-openclaw cron run bili-weekly
+openclaw cron run bili-daily
 tail -100 ~/.bili-digest/logs/$(date +%F).log
 ```
 
@@ -247,7 +258,7 @@ tail -100 ~/.bili-digest/logs/$(date +%F).log
 # /etc/systemd/system/bili-digest.service
 sudo tee /etc/systemd/system/bili-digest.service > /dev/null <<EOF
 [Unit]
-Description=bili-digest weekly run
+Description=bili-digest daily run
 After=network-online.target
 
 [Service]
@@ -260,9 +271,9 @@ EOF
 # /etc/systemd/system/bili-digest.timer
 sudo tee /etc/systemd/system/bili-digest.timer > /dev/null <<EOF
 [Unit]
-Description=Run bili-digest every Monday 09:00
+Description=Run bili-digest every day at 09:00
 [Timer]
-OnCalendar=Mon *-*-* 09:00:00
+OnCalendar=*-*-* 09:00:00
 Persistent=true
 [Install]
 WantedBy=timers.target
@@ -281,7 +292,7 @@ skill 已通过 `make install-skill` 装好。在 OpenClaw 会话里直接说：
 你: https://b23.tv/abcdef 帮我做个简报推到飞书
 你: 处理一下 BV1xx411c7mD --push
 你: 影视飓风最新那期我没空看，做个简报
-你: /bili-digest                    # 手动触发一次周报
+你: /bili-digest                    # 手动触发一次日报
 ```
 
 OpenClaw 会通过 skill 文件里的描述识别意图 → 调用 `bili-digest find` / `bili-digest ingest --push` / `bili-digest run` 等命令。
@@ -303,11 +314,11 @@ uv run bili-digest fetch --window 7 --max 5
 # 3. 单视频端到端（5–15 分钟）
 uv run bili-digest ingest BV1do9BBKEeq --push --no-confirm
 
-# 4. 周报 dry-run（不下载、不推送）
-uv run bili-digest run --window 7 --max 3 --dry-run
+# 4. 日报 dry-run（不下载、不推送）
+uv run bili-digest run --hours 24 --max 3 --dry-run
 
 # 5. cron 手动触发
-openclaw cron run bili-weekly       # 或 systemctl start bili-digest.service
+openclaw cron run bili-daily        # 或 systemctl start bili-digest.service
 
 # 6. 看日志
 tail -f ~/.bili-digest/logs/$(date +%F).log
@@ -317,7 +328,7 @@ tail -f ~/.bili-digest/logs/$(date +%F).log
 
 ## 5. 鉴权续期
 
-- **B 站**：`storage_state.json` 里的 `SESSDATA` cookie 一般 30 天有效，每次成功调用会被自动续期。`bili-digest run` 在 cron 跑通时会重写 storage_state，所以**只要每周跑一次就一直续命**。
+- **B 站**：`storage_state.json` 里的 `SESSDATA` cookie 一般 30 天有效，每次成功调用会被自动续期。`bili-digest run` 在 cron 跑通时会重写 storage_state，所以**daily cron 每天跑一次就一直续命**（单跑也是续期足够）。
 - **NotebookLM**：Google 账号 cookie 长期有效（除非主动登出 / Google 触发风控），一般几个月不用管。
 - **过期检测**：`bili-digest run` 第 0 步跑 `auth check`，失败时**自动通过 IM 推一条告警**：「B 站登录态过期，请在本机执行 bili-digest auth login」。
 - **续期**：在你**本地**重新 `bili-digest auth login`（或 `notebooklm login`），然后重新 §2.2-2.3 拷 storage_state 到服务器即可。

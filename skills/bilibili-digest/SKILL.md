@@ -9,20 +9,23 @@ Turn Bilibili videos into Markdown briefings and deliver them to the user's IM (
 
 ## When to activate
 
-**Path A — weekly digest of followed UPs (cron or manual):**
-- Cron 每周一 09:00 自动触发（OpenClaw cron）
-- 用户显式调用：`/bili-digest`、"跑一下 B 站周报"、"看看这周关注 UP 主有什么新视频"
+**Path A — daily digest of whitelisted UPs (cron or manual):**
+- Cron 每天 09:00 自动触发（OpenClaw cron / launchd）
+- 用户显式调用：`/bili-digest`、"跑一下今天的 B 站日报"、"看看白名单里 UP 主今天有什么新视频"
+- 流程：fetch 过去 24h 关注 feed → 只保留**白名单 uid**的 UP → 时长 1h 内 → 每条独立推送（无装订）
 
 **Path B — on-demand single video (interactive):**
 - B 站 URL：`https://www.bilibili.com/video/BVxxx`、`https://b23.tv/xxx`、`https://m.bilibili.com/video/BVxxx`
 - 裸 bvid / avid：`BV1xx411c7mD`、`av170001`
 - UP + 模糊描述：「处理影视飓风最新那期」、「Ringo 讲 RAG 的视频帮我做个简报」、「LinusTechTips 上周那个 4090 视频」
+- 注意：path B **不受白名单约束**（用户显式指定即处理）
 
 ## Required env / files
 
 - `~/.bili-digest/storage_state.json` — B 站登录态（首次跑 `bili-digest auth login` 生成）
+- `~/.bili-digest/config.toml` — 含 `[whitelist] up_uids = [...]`，**path A 必须配置**（空 → 拒绝运行 + IM 告警）
 - `~/.notebooklm/storage_state.json` — NotebookLM 登录态（`notebooklm login` 生成）
-- `IM_WEBHOOK_URL` — 飞书自定义机器人 webhook（在 `.env` 或环境里设置）
+- `IM_WEBHOOK_URL` 或 `FEISHU_APP_ID/SECRET/RECEIVE_ID` — IM 推送凭据
 
 ## Decision flow
 
@@ -36,7 +39,10 @@ Turn Bilibili videos into Markdown briefings and deliver them to the user's IM (
      - 候选 1 条 → 在主对话展示「准备处理 BV1xx《标题》(UP) — 时长 X，确认?」让用户拍板
      - 候选多条 → 把列表（bvid + 标题 + 时长）打回主对话，让**用户挑选**，**不要自己猜**
      - 用户确认后 `bili-digest ingest <bvid> --push`
-   - 用户说"周报"/"这周新视频"/"关注更新"/"/bili-digest" → **Path A**：`bili-digest run --window 7d`。
+   - 用户说"日报"/"今天新视频"/"关注更新"/"/bili-digest" → **Path A**：`bili-digest run --hours 24`。
+   - 用户想配置白名单 → 用 `bili-digest whitelist suggest/list/add/remove` 子命令。
+     - `whitelist suggest --window 30` 显示关注 UP 的视频统计（uid + 名字 + 视频数 + 平均时长）
+     - 让用户挑 uid，再 `whitelist add <uid>`
 
 3. **告知耗时**：单视频 5–15 分钟（NotebookLM 是瓶颈）；周报 N×10 分钟。**始终告诉用户预估时间**，不要让用户在静默中等待。
 
@@ -44,12 +50,13 @@ Turn Bilibili videos into Markdown briefings and deliver them to the user's IM (
 
 | 触发情景 | 命令 |
 |---|---|
-| 周报全量跑 | `bili-digest run --window 7d --max 20` |
-| cron 周报 | `bili-digest run --window 7d --max 20 --no-confirm` |
+| 日报全量跑（手动） | `bili-digest run --hours 24 --max 20` |
+| cron 日报 | `bili-digest run --hours 24 --max 20 --no-confirm` |
 | 单视频按 URL/bvid | `bili-digest ingest <url-or-bvid> --push` |
 | 看视频元信息（不下载） | `bili-digest show <url-or-bvid>` |
 | 模糊查找已关注 UP 的视频 | `bili-digest find --up "<name>" [--title-contains "<kw>"] [--recent N] --json` |
-| 拉近期关注新视频列表 | `bili-digest fetch --window 14d --json` |
+| 拉近期关注新视频列表 | `bili-digest fetch --window 14 --json` |
+| 白名单管理 | `bili-digest whitelist {list,add <uid>,remove <uid>,suggest --window 30}` |
 | 体检（auth/工具/配置） | `bili-digest doctor` |
 
 ## Sub-commands (debug / 排障)
@@ -77,6 +84,7 @@ Turn Bilibili videos into Markdown briefings and deliver them to the user's IM (
 | 现象 | 对策 |
 |---|---|
 | `auth check` 退出码 2 | 主对话告诉用户跑 `bili-digest auth login`；不要自己尝试登录 |
+| `run` 退出码 7（白名单空） | 主对话提示用户跑 `whitelist suggest` + `whitelist add <uid>` 配置 |
 | `ingest` 退出码 4（下载） | 视频可能下架 / 充电专属 / 字幕音频都没；已自动写入 `state.failed`，告诉用户 |
 | `ingest` 退出码 5（NotebookLM） | 限流或 source 索引超时；自动写入 `state.failed`；下次 `run` 会重试 |
 | `ingest` 退出码 6（IM） | 报告生成成功但推送失败；用户可以 `bili-digest push <report-path>` 手动重发 |

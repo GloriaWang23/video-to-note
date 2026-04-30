@@ -9,6 +9,7 @@ dependencies = [
     "playwright>=1.45.0",
     "rich>=13.0.0",
     "tomli; python_version<'3.11'",
+    "tomli-w>=1.0.0",
     "platformdirs>=4.0.0",
     "notebooklm-py[browser]>=0.3.4",
 ]

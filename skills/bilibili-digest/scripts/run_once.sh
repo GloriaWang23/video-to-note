@@ -24,7 +24,7 @@ LOG_FILE="$LOG_DIR/$(date +%F).log"
   cd "$REPO_DIR" || { echo "REPO_DIR not found: $REPO_DIR"; exit 1; }
 
   # flock -n: non-blocking; if another run is in progress, skip.
-  flock -n "$LOCK_FILE" -c "uv run bili-digest run --window 7d --max 20 --no-confirm"
+  flock -n "$LOCK_FILE" -c "uv run bili-digest run --hours 24 --max 20 --no-confirm"
   rc=$?
 
   echo "── exit $rc @ $(date -Iseconds) ──"

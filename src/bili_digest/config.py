@@ -41,10 +41,25 @@ _load_env_file(PROJECT_ROOT / ".env")
 
 @dataclass
 class RunConfig:
-    window_days: int = 7
+    window_hours: int = 24
     max_videos: int = 20
-    skip_duration_above: int = 7200
+    # 默认 1h，因为白名单已经过滤了 UP 主，时长闸只是兜底防直播录像/超长教程。
+    skip_duration_above: int = 3600
     skip_duration_below: int = 60
+
+
+@dataclass
+class WhitelistConfig:
+    """只处理这些 UP 主（uid）的视频。空时 `bili-digest run` 会拒绝处理并 IM 告警。"""
+
+    up_uids: list[int] = field(default_factory=list)
+
+    @property
+    def is_empty(self) -> bool:
+        return len(self.up_uids) == 0
+
+    def contains(self, uid: int) -> bool:
+        return uid in self.up_uids
 
 
 @dataclass
@@ -78,6 +93,7 @@ class PathsConfig:
 @dataclass
 class Config:
     run: RunConfig = field(default_factory=RunConfig)
+    whitelist: WhitelistConfig = field(default_factory=WhitelistConfig)
     notebooklm: NotebookLMConfig = field(default_factory=NotebookLMConfig)
     notify: NotifyConfig = field(default_factory=NotifyConfig)
     paths: PathsConfig = field(default_factory=PathsConfig)
@@ -98,6 +114,7 @@ def _merge_toml(cfg: Config, data: dict[str, Any]) -> None:
         ("run", cfg.run),
         ("notebooklm", cfg.notebooklm),
         ("notify", cfg.notify),
+        ("whitelist", cfg.whitelist),
     ]:
         section = data.get(section_name, {})
         for k, v in section.items():
@@ -125,3 +142,22 @@ def load_config() -> Config:
     cfg.paths.log_dir.mkdir(parents=True, exist_ok=True)
 
     return cfg
+
+
+def edit_user_toml(mutate) -> Path:
+    """Read ~/.bili-digest/config.toml, run `mutate(data)` (in-place), write back.
+
+    Used by `whitelist add/remove`. Comments in the toml will be lost — this is
+    acceptable for a config file managed by both humans and CLI commands.
+    """
+    import tomli_w
+
+    path = HOME_DIR / "config.toml"
+    if path.exists():
+        data = tomllib.loads(path.read_text())
+    else:
+        data = {}
+    mutate(data)
+    HOME_DIR.mkdir(parents=True, exist_ok=True)
+    path.write_text(tomli_w.dumps(data))
+    return path

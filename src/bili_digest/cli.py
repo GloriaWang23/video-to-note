@@ -20,7 +20,7 @@ from rich.table import Table
 
 from . import __version__, auth, bilibili
 from .compile import compile_digest
-from .config import load_config
+from .config import edit_user_toml, load_config
 from .downloader import Downloader, DownloadError, SourceKind, export_cookies_txt
 from .notebooklm_runner import NotebookLMError, NotebookLMRunner
 from .notify import NotifyError, get_notifier
@@ -156,9 +156,14 @@ def ingest_cmd(ref: str, force: bool, push: bool, no_confirm: bool) -> None:
             rp = Path(rec["report_path"])
             if rp.exists():
                 console.print("[cyan]→[/] 直接推送已存在的报告。")
-                _push_single_video(cfg, video, rp)
-                state.mark_pushed(video.bvid)
-                state.save()
+                try:
+                    notifier = get_notifier(cfg)
+                    _push_single_video(notifier, cfg, video, rp)
+                    state.mark_pushed(video.bvid)
+                    state.save()
+                except NotifyError as e:
+                    err.print(f"IM 推送失败：{e}")
+                    sys.exit(EXIT_IM)
         sys.exit(EXIT_OK)
 
     if video.is_charge_only:
@@ -211,9 +216,14 @@ def ingest_cmd(ref: str, force: bool, push: bool, no_confirm: bool) -> None:
 
     # 6. push
     if push:
-        _push_single_video(cfg, video, out.report_path)
-        state.mark_pushed(video.bvid)
-        state.save()
+        try:
+            notifier = get_notifier(cfg)
+            _push_single_video(notifier, cfg, video, out.report_path)
+            state.mark_pushed(video.bvid)
+            state.save()
+        except NotifyError as e:
+            err.print(f"IM 推送失败（报告已生成 + state.processed 已写）：{e}")
+            sys.exit(EXIT_IM)
 
 
 # ─── fetch ─────────────────────────────────────────────────────────────────
@@ -230,7 +240,7 @@ def fetch_cmd(window_days: int, max_videos: int, as_json: bool) -> None:
     async def _go():
         async with bilibili.bilibili_context(cfg.paths.storage_state) as bili:
             return await bili.fetch_followed_videos(
-                window_days=window_days, max_videos=max_videos
+                window_seconds=window_days * 86400, max_videos=max_videos
             )
 
     try:
@@ -293,7 +303,7 @@ def find_cmd(
     async def _go():
         async with bilibili.bilibili_context(cfg.paths.storage_state) as bili:
             return await bili.fetch_followed_videos(
-                window_days=window_days, max_videos=max_scan
+                window_seconds=window_days * 86400, max_videos=max_scan
             )
 
     try:
@@ -349,18 +359,25 @@ def find_cmd(
     console.print(table)
 
 
-# ─── run (周报全流程) ──────────────────────────────────────────────────────
+# ─── run (daily — 白名单 UP 主，过去 N 小时新视频，per-video 推送) ───────────
 
 
 @main.command("run")
-@click.option("--window", "window_days", default=None, type=int)
+@click.option("--hours", "window_hours", default=None, type=int, help="回看小时数（默认 24）。")
 @click.option("--max", "max_videos", default=None, type=int)
-@click.option("--dry-run", is_flag=True, help="只 fetch + compile，不下载、不推送。")
+@click.option("--dry-run", is_flag=True, help="只 fetch + 过滤，不下载、不推送。")
 @click.option("--no-confirm", is_flag=True, help="cron 模式必备。")
-def run_cmd(window_days: int | None, max_videos: int | None, dry_run: bool, no_confirm: bool) -> None:
-    """周报全流程：auth → fetch → ingest 每条 → compile → push。"""
+def run_cmd(window_hours: int | None, max_videos: int | None, dry_run: bool, no_confirm: bool) -> None:
+    """每日处理白名单 UP 主在过去 N 小时（默认 24h）发布的新视频。
+
+    每条视频独立推送（无装订汇总）。流程：
+      0. auth check（B 站登录态）
+      0.5. whitelist check（空 → IM 告警 + exit）
+      1. fetch 关注 feed × 过滤白名单 × 过滤时长 × 去重已处理
+      2. 串行：下载 → NotebookLM → IM 推送 → mark_processed
+    """
     cfg = load_config()
-    window = window_days or cfg.run.window_days
+    hours = window_hours or cfg.run.window_hours
     cap = max_videos or cfg.run.max_videos
 
     # Step 0: auth check
@@ -368,7 +385,6 @@ def run_cmd(window_days: int | None, max_videos: int | None, dry_run: bool, no_c
     if not auth_status.is_login:
         msg = f"B 站登录态过期或缺失：{auth_status.error}。请在本机执行 `bili-digest auth login`。"
         err.print(msg)
-        # Best-effort IM alert so the user notices.
         try:
             notifier = get_notifier(cfg)
             notifier.push(title="⚠ bili-digest 登录态过期", markdown=msg)
@@ -376,12 +392,33 @@ def run_cmd(window_days: int | None, max_videos: int | None, dry_run: bool, no_c
             err.print(f"(同时 IM 告警也失败：{e})")
         sys.exit(EXIT_AUTH_EXPIRED)
 
+    # Step 0.5: whitelist must be configured
+    if cfg.whitelist.is_empty:
+        msg = (
+            "⚠ 白名单为空，bili-digest 不会处理任何视频。\n\n"
+            "在 `~/.bili-digest/config.toml` 加：\n\n"
+            "```toml\n[whitelist]\nup_uids = [12345, 67890]\n```\n\n"
+            "或：`bili-digest whitelist suggest --window 30`（探索关注 UP）+ "
+            "`bili-digest whitelist add <uid>`。"
+        )
+        # markup=False — message contains "[whitelist]" / "[12345, 67890]" which
+        # would otherwise be parsed as rich markup tags.
+        err.print(msg, markup=False)
+        try:
+            notifier = get_notifier(cfg)
+            notifier.push(title="⚠ bili-digest 白名单未配置", markdown=msg)
+        except Exception as e:  # noqa: BLE001
+            err.print(f"(同时 IM 告警也失败：{e})")
+        sys.exit(EXIT_DOCTOR)
+
     state = State(cfg.paths.state_file)
 
     # Step 1: fetch
     async def _fetch():
         async with bilibili.bilibili_context(cfg.paths.storage_state) as bili:
-            return await bili.fetch_followed_videos(window_days=window, max_videos=cap * 3)
+            return await bili.fetch_followed_videos(
+                window_seconds=hours * 3600, max_videos=cap * 5
+            )
 
     try:
         candidates = asyncio.run(_fetch())
@@ -389,8 +426,10 @@ def run_cmd(window_days: int | None, max_videos: int | None, dry_run: bool, no_c
         err.print(f"fetch 失败：{e}")
         sys.exit(EXIT_NETWORK)
 
-    # Filter against state
+    # Step 2: filter
     new_videos: list[bilibili.BiliVideo] = []
+    skip_whitelist: list[bilibili.BiliVideo] = []
+    skip_duration_long: list[bilibili.BiliVideo] = []
     for v in candidates:
         if state.is_processed(v.bvid):
             continue
@@ -400,10 +439,15 @@ def run_cmd(window_days: int | None, max_videos: int | None, dry_run: bool, no_c
             continue
         if not state.should_retry(v.bvid):
             continue
-        if v.duration and (v.duration > cfg.run.skip_duration_above):
-            state.mark_skipped(v.bvid, f"duration>{cfg.run.skip_duration_above}")
+        if not cfg.whitelist.contains(v.up_uid):
+            # 白名单是动态的（用户可能后续 add），所以不进 state.skipped 永久标记。
+            skip_whitelist.append(v)
             continue
-        if v.duration and (v.duration < cfg.run.skip_duration_below):
+        if v.duration and v.duration > cfg.run.skip_duration_above:
+            state.mark_skipped(v.bvid, f"duration>{cfg.run.skip_duration_above}")
+            skip_duration_long.append(v)
+            continue
+        if v.duration and v.duration < cfg.run.skip_duration_below:
             state.mark_skipped(v.bvid, f"duration<{cfg.run.skip_duration_below}")
             continue
         if v.is_charge_only:
@@ -415,8 +459,16 @@ def run_cmd(window_days: int | None, max_videos: int | None, dry_run: bool, no_c
     state.save()
 
     console.print(
-        f"[cyan]·[/] 候选 {len(candidates)} 条 → 待处理 {len(new_videos)} 条 (窗口 {window}d, 上限 {cap})"
+        f"[cyan]·[/] 候选 {len(candidates)} → "
+        f"待处理 {len(new_videos)} · "
+        f"白名单外 {len(skip_whitelist)} · "
+        f"超时长 {len(skip_duration_long)} "
+        f"(窗口 {hours}h, 上限 {cap})"
     )
+    if skip_whitelist:
+        console.print("[dim]白名单外（前 5 个示例）：[/]")
+        for v in skip_whitelist[:5]:
+            console.print(f"  [dim]· {v.up_name} (uid={v.up_uid}) — {v.title[:40]}[/]")
 
     if dry_run:
         console.print("[yellow]·[/] dry-run 模式：跳过 ingest / push。")
@@ -424,7 +476,17 @@ def run_cmd(window_days: int | None, max_videos: int | None, dry_run: bool, no_c
             console.print(f"  - {v.bvid} [{v.up_name}] {v.title[:60]}")
         sys.exit(EXIT_OK)
 
-    # Step 2: ingest each (serial). Reload state each iteration to pick up writes.
+    if not new_videos:
+        console.print("[dim]没有可处理的新视频。[/]")
+        sys.exit(EXIT_OK)
+
+    # Step 3: ingest + per-video push (serial)
+    notifier = None
+    try:
+        notifier = get_notifier(cfg)
+    except NotifyError as e:
+        err.print(f"IM 配置错误（视频会处理但不会推送）：{e}")
+
     for i, v in enumerate(new_videos, 1):
         console.print(f"\n[bold cyan]── [{i}/{len(new_videos)}] {v.bvid} ──[/]")
         _print_video_card(v)
@@ -441,6 +503,7 @@ def run_cmd(window_days: int | None, max_videos: int | None, dry_run: bool, no_c
             st.save()
             err.print(f"  NotebookLM 失败（继续下一个）：{e}")
             continue
+
         st.mark_processed(
             v.bvid,
             notebook_id=out.notebook_id,
@@ -450,43 +513,22 @@ def run_cmd(window_days: int | None, max_videos: int | None, dry_run: bool, no_c
         )
         st.save()
 
-    # Step 3: compile
+        # Per-video push (continue on failure — Q5=A, no batch summary IM message)
+        if notifier is not None:
+            try:
+                _push_single_video(notifier, cfg, v, out.report_path)
+                st.mark_pushed(v.bvid)
+                st.save()
+            except NotifyError as e:
+                err.print(f"  推送失败（继续下一个，state.processed 已保留）：{e}")
+
     state = State(cfg.paths.state_file)
-    digest_path = cfg.paths.data_dir / f"digest-{date.today().isoformat()}.md"
-    compile_digest(
-        state,
-        out_path=digest_path,
-        window_days=window,
-        truncate_per_item=cfg.notify.truncate_per_item,
-    )
-    console.print(f"[green]✓[/] 装订完成：{digest_path}")
-
-    # Step 4: push
-    try:
-        notifier = get_notifier(cfg)
-    except NotifyError as e:
-        err.print(f"IM 配置错误（digest 已生成在本地）：{e}")
-        sys.exit(EXIT_IM)
-
-    if not no_confirm:
-        if not click.confirm("准备推送周报到 IM。继续？", default=True):
-            sys.exit(EXIT_USER_CANCEL)
-
-    body = digest_path.read_text()
-    title = f"📬 Bilibili 关注周报 · {date.today().isoformat()}"
-    try:
-        notifier.push(title=title, markdown=body)
-    except NotifyError as e:
-        err.print(f"推送失败：{e}")
-        sys.exit(EXIT_IM)
-
-    # Mark all videos in this digest as pushed
-    for v in new_videos:
-        if state.is_processed(v.bvid):
-            state.mark_pushed(v.bvid)
     state.set_last_run()
     state.save()
-    console.print(f"[green]✓[/] 周报已推送到 {cfg.notify.channel}。")
+    console.print(
+        f"\n[green]✓[/] 完成：尝试处理 {len(new_videos)} 条；"
+        f"详情见日志或 `bili-digest state list`。"
+    )
 
 
 # ─── compile (单独装订) ────────────────────────────────────────────────────
@@ -531,6 +573,142 @@ def push_cmd(md_path: Path, title: str | None) -> None:
         err.print(str(e))
         sys.exit(EXIT_IM)
     console.print(f"[green]✓[/] 已推送到 {cfg.notify.channel}。")
+
+
+# ─── whitelist ────────────────────────────────────────────────────────────
+
+
+@main.group("whitelist")
+def whitelist_group() -> None:
+    """白名单 UP 主管理（uid 列表，daily run 只处理这些 UP）。"""
+
+
+@whitelist_group.command("list")
+def whitelist_list_cmd() -> None:
+    """显示当前白名单。"""
+    cfg = load_config()
+    if cfg.whitelist.is_empty:
+        console.print("[dim](空 — bili-digest run 不会处理任何视频)[/]")
+        return
+    table = Table(title=f"白名单 · {len(cfg.whitelist.up_uids)} 位 UP")
+    table.add_column("uid")
+    for uid in cfg.whitelist.up_uids:
+        table.add_row(str(uid))
+    console.print(table)
+    console.print("[dim]提示：`whitelist suggest` 可看 uid 对应的名字与视频统计。[/]")
+
+
+@whitelist_group.command("add")
+@click.argument("uid", type=int)
+def whitelist_add_cmd(uid: int) -> None:
+    """加一个 uid 到白名单（写入 ~/.bili-digest/config.toml）。"""
+
+    def mutate(data: dict) -> None:
+        wl = data.setdefault("whitelist", {})
+        ids = wl.setdefault("up_uids", [])
+        if uid in ids:
+            return
+        ids.append(uid)
+
+    cfg_before = load_config()
+    if cfg_before.whitelist.contains(uid):
+        console.print(f"[yellow]·[/] {uid} 已在白名单，无需添加。")
+        sys.exit(EXIT_OK)
+    path = edit_user_toml(mutate)
+    console.print(f"[green]✓[/] 已加入白名单：{uid} → {path}")
+
+
+@whitelist_group.command("remove")
+@click.argument("uid", type=int)
+def whitelist_remove_cmd(uid: int) -> None:
+    """从白名单移除一个 uid。"""
+
+    def mutate(data: dict) -> None:
+        wl = data.get("whitelist", {})
+        ids = wl.get("up_uids", [])
+        if uid in ids:
+            ids.remove(uid)
+
+    cfg_before = load_config()
+    if not cfg_before.whitelist.contains(uid):
+        console.print(f"[yellow]·[/] {uid} 不在白名单。")
+        sys.exit(EXIT_OK)
+    path = edit_user_toml(mutate)
+    console.print(f"[green]✓[/] 已移除：{uid} → {path}")
+
+
+@whitelist_group.command("suggest")
+@click.option("--window", "window_days", default=30, type=int, help="回看天数。")
+@click.option("--max-scan", default=200, type=int, help="动态 feed 最多扫描多少条。")
+@click.option("--json", "as_json", is_flag=True)
+def whitelist_suggest_cmd(window_days: int, max_scan: int, as_json: bool) -> None:
+    """统计关注 feed 中的 UP 主，按视频数排序，方便挑选加入白名单。"""
+    cfg = load_config()
+
+    async def _go():
+        async with bilibili.bilibili_context(cfg.paths.storage_state) as bili:
+            return await bili.fetch_followed_videos(
+                window_seconds=window_days * 86400, max_videos=max_scan
+            )
+
+    try:
+        videos = asyncio.run(_go())
+    except bilibili.BilibiliError as e:
+        err.print(str(e))
+        sys.exit(EXIT_NETWORK)
+
+    # Aggregate by uid
+    stats: dict[int, dict] = {}
+    for v in videos:
+        s = stats.setdefault(
+            v.up_uid,
+            {"name": v.up_name, "count": 0, "total_duration": 0, "max_duration": 0},
+        )
+        s["count"] += 1
+        s["total_duration"] += v.duration or 0
+        if (v.duration or 0) > s["max_duration"]:
+            s["max_duration"] = v.duration
+
+    if as_json:
+        out = []
+        for uid, s in stats.items():
+            avg = s["total_duration"] // s["count"] if s["count"] else 0
+            out.append(
+                {
+                    "uid": uid,
+                    "up_name": s["name"],
+                    "video_count": s["count"],
+                    "avg_duration_seconds": avg,
+                    "max_duration_seconds": s["max_duration"],
+                    "in_whitelist": cfg.whitelist.contains(uid),
+                }
+            )
+        out.sort(key=lambda d: -d["video_count"])
+        click.echo(json.dumps(out, ensure_ascii=False, indent=2))
+        return
+
+    if not stats:
+        console.print(f"[dim]过去 {window_days} 天关注 feed 没有视频。[/]")
+        return
+
+    sorted_ups = sorted(stats.items(), key=lambda kv: -kv[1]["count"])
+    table = Table(title=f"过去 {window_days} 天关注 UP 统计 · {len(sorted_ups)} 位")
+    table.add_column("uid")
+    table.add_column("UP 名")
+    table.add_column("视频数")
+    table.add_column("平均时长")
+    table.add_column("最长")
+    table.add_column("白名单")
+    for uid, s in sorted_ups:
+        avg = s["total_duration"] // s["count"] if s["count"] else 0
+        avg_str = f"{avg // 60}:{avg % 60:02d}"
+        max_str = f"{s['max_duration'] // 60}:{s['max_duration'] % 60:02d}"
+        flag = "[green]✓[/]" if cfg.whitelist.contains(uid) else "[dim]·[/]"
+        table.add_row(str(uid), s["name"][:20], str(s["count"]), avg_str, max_str, flag)
+    console.print(table)
+    console.print(
+        "[dim]复制要的 uid，跑：`bili-digest whitelist add <uid>`[/]"
+    )
 
 
 # ─── doctor ────────────────────────────────────────────────────────────────
@@ -835,17 +1013,13 @@ def _run_core_pipeline(cfg, video: bilibili.BiliVideo) -> PipelineOutput:
     )
 
 
-def _push_single_video(cfg, video: bilibili.BiliVideo, report_path: Path) -> None:
+def _push_single_video(notifier, cfg, video: bilibili.BiliVideo, report_path: Path) -> None:
     """Compose a single-video push and send via configured IM channel.
 
-    Pure: no state mutation. Caller handles mark_pushed.
+    Pure: no state mutation, no sys.exit. Raises NotifyError on failure so the
+    caller decides whether to abort (single-video ingest) or continue to the
+    next video (daily run).
     """
-    try:
-        notifier = get_notifier(cfg)
-    except NotifyError as e:
-        err.print(f"IM 配置错误：{e}")
-        sys.exit(EXIT_IM)
-
     body = report_path.read_text() if report_path.exists() else "(报告文件丢失)"
     pub = datetime.fromtimestamp(video.pub_ts).strftime("%Y-%m-%d %H:%M")
     dur_h, dur_m = divmod(video.duration, 60)
@@ -858,12 +1032,7 @@ def _push_single_video(cfg, video: bilibili.BiliVideo, report_path: Path) -> Non
     )
     title = f"📺 {video.up_name} · {video.short_title}"
 
-    try:
-        notifier.push(title=title, markdown=md)
-    except NotifyError as e:
-        err.print(f"IM 推送失败：{e}")
-        sys.exit(EXIT_IM)
-
+    notifier.push(title=title, markdown=md)
     console.print(f"[green]✓[/] 已推送到 {cfg.notify.channel}。")
 
 

@@ -1,8 +1,20 @@
 # Bilibili 关注 UP 主 → NotebookLM → IM 周报 Agent Skill 方案设计
 
-**Status:** Draft v0.3（仅设计，未编码）
+**Status:** Released v0.4
 **Owner:** ethandwo258@gmail.com
 **Date:** 2026-04-30
+
+**Changes from v0.3:**
+- Cron 周期 **每周 → 每天**：默认窗口 7 天 → **24 小时**，cron expr `0 9 * * 1` → `0 9 * * *`
+- 新增 **UP 主白名单**（`[whitelist] up_uids`）：daily run 只处理白名单 uid 的 UP，空则拒绝运行 + IM 告警
+- 推送方式 **digest 装订 → per-video 单条卡片**：取消 weekly digest.md 装订，每条独立推送（`compile`/`push` 子命令保留作为辅助）
+- 时长上限 **2h → 1h**（白名单已粗过滤，时长闸只是兜底防直播录像/超长教程）
+- 新增 `bili-digest whitelist {list,add,remove,suggest}` 子命令组
+- `bili-digest run` 入参 `--window N`（天）→ `--hours N`（小时），默认 24
+- `bili-digest fetch_followed_videos` 内部参数 `window_days` → `window_seconds`，统一秒为基础单位
+- 修了 rich console 把 `[whitelist]` 当 markup tag 解析的小 bug
+- `_push_single_video` 重构成不 sys.exit（给 daily run 单条失败继续下一条留空间）
+
 **Changes from v0.2:**
 - 新增**交互式按需处理**：除了 cron 周期跑，还能在 OpenClaw 会话里用 URL / bvid / "UP+标题" 自然语言指定视频处理并推送
 - 新增 `bili-digest find` 子命令做 UP/标题模糊匹配；`ingest` 加 `--push` 直推
